@@ -2,24 +2,15 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const HashMap = std.AutoArrayHashMap;
 const Allocator = std.mem.Allocator;
-// const assert = std.debug.assert;
 
 const assert = struct {
     fn assert(_: bool) void {}
+    // const assert = std.debug.assert;
 }.assert;
 const fs = std.fs;
 const Io = std.Io;
 const log = std.log.scoped(.stats);
 
-// pub fn main() !void {
-//     const version = comptime try std.SemanticVersion.parse(@import("builtin").zig_version_string);
-//     if (version.minor == 16) {
-//         // try ioMain();
-//         try syncMain();
-//     } else {
-//         try syncMain();
-//     }
-// }
 pub fn main(init: std.process.Init.Minimal) !void {
     var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
     const gpa = debug_allocator.allocator();
@@ -119,7 +110,6 @@ pub fn aggregateStatistics(tmp: Allocator, gpa: Allocator, reader: *Io.Reader, s
     defer stack.deinit(tmp);
     try stack.append(tmp, 0);
     var depth: usize = 0;
-    // FIXME(2026-01-11T15:38:23+02:00): wrong implementation, will need a stack to save value for shallow depths not yet closed
     var state: enum { code, comment, long_comment, string } = .code;
 
     // comments end either with '\n' or if it is /* comment then
@@ -323,3 +313,14 @@ fn maxDepth(stats: Statistics) u32 {
 // ./statements_hist <(echo "1+1;")
 // ./statements_hist <(echo "{{1;} 2; 3; {4;5;6;} 7;}{8;}")
 // ./statements_hist <(echo "{{{{{{{{{{}}}}}}}}}}")
+
+
+// pub fn main() !void {
+//     const version = comptime try std.SemanticVersion.parse(@import("builtin").zig_version_string);
+//     if (version.minor == 16) {
+//         // try ioMain();
+//         try syncMain();
+//     } else {
+//         try syncMain();
+//     }
+// }
