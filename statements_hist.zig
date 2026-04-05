@@ -61,6 +61,9 @@ fn juicyMain(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     };
     defer stats.deinit(gpa);
 
+    try stats.semicolon_per_depth.append(gpa, 0);
+    try stats.block_per_depth.append(gpa, 0);
+
     const file_reader_buff: []u8 = try gpa.alloc(u8, 1024);
     defer gpa.free(file_reader_buff);
     while (args_it.next()) |file_name| {
@@ -88,7 +91,6 @@ fn juicyMain(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
 
         _ = arena_allocator.reset(.{ .retain_with_limit = 4 * 1024 });
     }
-
     printStats(stdout, stats);
 }
 
@@ -110,12 +112,6 @@ const Statistics = struct {
 const AggregateError = error{ParenMismatch} || Allocator.Error || Io.Reader.Error;
 pub fn aggregateStatistics(tmp: Allocator, gpa: Allocator, reader: *Io.Reader, statistics: *Statistics) AggregateError!void {
     // const delimiters = [_]u8{'/', '{','('};
-    if (statistics.semicolon_per_depth.items.len == 0) {
-        try statistics.semicolon_per_depth.append(gpa, 0);
-    }
-    if (statistics.block_per_depth.items.len == 0) {
-        try statistics.block_per_depth.append(gpa, 0);
-    }
 
     var stack: ArrayList(u32) = try .initCapacity(tmp, 10);
     defer stack.deinit(tmp);
@@ -193,7 +189,7 @@ pub fn aggregateStatistics(tmp: Allocator, gpa: Allocator, reader: *Io.Reader, s
             },
             .string => {
                 if ('\\' == byte) {
-                    reader.toss(1);
+                    _ = try reader.discard(.limited(1));
                 } else if ('"' == byte) {
                     state = .code;
                 }
