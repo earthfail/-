@@ -74,7 +74,17 @@ fn juicyMain(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
         defer file.close(io);
         var file_reader = file.reader(io, file_reader_buff);
         const reader = &file_reader.interface;
-        aggregateStatistics(arena, gpa, reader, &stats) catch continue;
+        aggregateStatistics(arena, gpa, reader, &stats) catch |err| switch (err) {
+            error.ParenMismatch, error.EndOfStream => {
+                log.warn("File: |{s}| failed partial parsing {}", .{ file_name, err });
+            },
+            error.ReadFailed => {},
+            error.OutOfMemory => {
+                log.err("Out of memory after file |{s}|", .{file_name});
+                printStats(stdout, stats);
+                return;
+            },
+        };
 
         _ = arena_allocator.reset(.{ .retain_with_limit = 4 * 1024 });
     }
@@ -97,7 +107,8 @@ const Statistics = struct {
     }
 };
 
-pub fn aggregateStatistics(tmp: Allocator, gpa: Allocator, reader: *Io.Reader, statistics: *Statistics) !void {
+const AggregateError = error{ParenMismatch} || Allocator.Error || Io.Reader.Error;
+pub fn aggregateStatistics(tmp: Allocator, gpa: Allocator, reader: *Io.Reader, statistics: *Statistics) AggregateError!void {
     // const delimiters = [_]u8{'/', '{','('};
     if (statistics.semicolon_per_depth.items.len == 0) {
         try statistics.semicolon_per_depth.append(gpa, 0);
@@ -313,7 +324,6 @@ fn maxDepth(stats: Statistics) u32 {
 // ./statements_hist <(echo "1+1;")
 // ./statements_hist <(echo "{{1;} 2; 3; {4;5;6;} 7;}{8;}")
 // ./statements_hist <(echo "{{{{{{{{{{}}}}}}}}}}")
-
 
 // pub fn main() !void {
 //     const version = comptime try std.SemanticVersion.parse(@import("builtin").zig_version_string);
