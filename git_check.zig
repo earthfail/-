@@ -17,6 +17,10 @@ const log = std.log.scoped(.gitcheck);
 // NO_COLOR=1 ~/bin/zig-current/zig build-exe -lc git_check.zig
 const ctime = @cImport(@cInclude("time.h"));
 
+pub const std_options: std.Options = .{
+    .log_level = .warn,
+};
+// I did not cache her I promise, I did not. Oh hi mark!
 const TimeCache = struct {
     time_format: ?[timestamp_format_len:0]u8 = null,
     // update_file: bool = true, I don't know I added this in the first place
@@ -259,11 +263,14 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args) !void {
         break :blk l;
     };
     {
+        try stdout.writeAll("directory");
+        try stdout.splatByteAll(' ', max_dir_len - "directory".len);
+        try stdout.writeAll(" -> files, insertions, deletions\r\n");
         var it = gitdir_changes.iterator();
         while (it.next()) |entry| {
             try stdout.print("{s}", .{entry.key_ptr.*});
             try stdout.splatByteAll(' ', max_dir_len - entry.key_ptr.len);
-            try stdout.print(" -> {any}\r\n", .{entry.value_ptr.*});
+            try stdout.print(" -> {d}, {d}, {d}\r\n", .{ entry.value_ptr.*[0], entry.value_ptr.*[1], entry.value_ptr.*[2] });
         }
         stdout.flush() catch {};
     }
