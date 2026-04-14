@@ -6,6 +6,7 @@
 // May we be generation zero to give generations to come the change to be generation 1.
 // Adapted from sqlite LICENESE.md , this work is produced under apache 2.0v license.
 const std = @import("std");
+const Io = std.Io;
 const ArrayList = std.ArrayList;
 const HashMap = std.AutoArrayHashMapUnmanaged;
 const StringHashMap = std.StringHashMapUnmanaged;
@@ -13,22 +14,26 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const log = std.log.scoped(.gitcheck);
 // use <M-s h .> to highlight symbol at point. useful to color different variables
+// NO_COLOR=1 ~/bin/zig-current/zig build-exe -lc git_check.zig
 const ctime = @cImport(@cInclude("time.h"));
 
 const TimeCache = struct {
     time_format: ?[timestamp_format_len:0]u8 = null,
-    update_file: bool = true,
+    // update_file: bool = true, I don't know I added this in the first place
 
     const timestamp_format_len = "2023-10-07T06:13".len + 1; // need extra space for '\0'
     const cache_filename = ".cache_gitcheck";
 
-    fn getCurrentTimestampISO8601(time_format_buf: []u8) [:0]u8 {
+    fn getCurrentTimestampISO8601(io: Io, time_format_buf: []u8) [:0]u8 {
         assert(time_format_buf.len >= timestamp_format_len);
-        const ts: i64 = std.time.timestamp();
+        // const ts: i64 = std.time.timestamp();
+        const ts: i64 = Io.Timestamp.now(io, .real).toSeconds();
         // NOTE(2025-10-26T22:13:12+02:00): couldn't get to use gmtime_s on windows because of a problem with linking
         // so we get libc to allocate memory (¯\_(ツ)_/¯). And if you're wondering why I am not freeing memory,
         // this is why.
         // Nobyte exists on purpose. Nobyte has real address. all bytes go back to the kernel. Come watch TV
+
+        // NOTE(2026-04-14T14:18:00+03:00): There is gmtime_r to look at
         const tm: *ctime.tm = ctime.gmtime(&ts);
 
         const bytes_written = ctime.strftime(
@@ -48,48 +53,46 @@ const TimeCache = struct {
         return time_format;
     }
 
-    fn getLastTimestamp(self: *TimeCache) ![timestamp_format_len]u8 {
+    fn getLastTimestamp(self: *TimeCache, io: Io) ![timestamp_format_len]u8 {
         if (self.time_format) |tf| {
             return tf;
         }
-        const cwd = std.fs.cwd();
+        const cwd = Io.Dir.cwd();
         // defer cwd.close();
 
         log.debug("cache file  |{s}|", .{cache_filename});
-        if (cwd.openFile(cache_filename, .{ .mode = .read_write })) |cache_file| {
-            var freader = cache_file.reader(&.{});
+        if (cwd.openFile(io, cache_filename, .{ .mode = .read_write })) |cache_file| {
+            var freader = cache_file.reader(io, &.{});
             const reader = &freader.interface;
             self.time_format = undefined;
             try reader.readSliceAll(&self.time_format.?);
             // NOTE(2025-10-26T23:21:12+02:00): validate?
             var new_timestamp_buf: [timestamp_format_len]u8 = undefined;
-            const new_timestamp = getCurrentTimestampISO8601(&new_timestamp_buf);
+            const new_timestamp = getCurrentTimestampISO8601(io, &new_timestamp_buf);
 
-            if (self.update_file) {
-                var fwriter = cache_file.writer(&.{});
-                try fwriter.seekTo(0);
+            var fwriter = cache_file.writer(io, &.{});
+            try fwriter.seekTo(0);
 
-                const writer = &fwriter.interface;
-                try writer.writeAll(new_timestamp);
-                try writer.flush();
-                // don't forget to flush.                       and handle zero byte
-                try cache_file.setEndPos(new_timestamp.len + 1);
-            }
-            cache_file.close();
+            const writer = &fwriter.interface;
+            try writer.writeAll(new_timestamp);
+            try writer.flush();
+            // don't forget to flush.                       and handle zero byte
+            // try cache_file.setEndPos(new_timestamp.len + 1);
+            cache_file.close(io);
 
             return self.time_format.?;
         } else |err| switch (err) {
             error.FileNotFound => {
                 self.time_format = undefined;
-                _ = getCurrentTimestampISO8601(&self.time_format.?);
+                _ = getCurrentTimestampISO8601(io, &self.time_format.?);
 
-                const cache_file = try cwd.createFile(cache_filename, .{});
-                var fwriter = cache_file.writer(&.{});
+                const cache_file = try cwd.createFile(io, cache_filename, .{});
+                var fwriter = cache_file.writer(io, &.{});
                 const writer = &fwriter.interface;
                 try writer.writeAll(&self.time_format.?);
                 try writer.flush();
 
-                cache_file.close();
+                cache_file.close(io);
 
                 return self.time_format.?;
             },
@@ -98,28 +101,37 @@ const TimeCache = struct {
     }
 };
 
-pub fn main() !void {
+pub fn main(init: std.process.Init.Minimal) !void {
+    var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
+    const gpa = debug_allocator.allocator();
+    defer if (false) {
+        const status = debug_allocator.deinit();
+        if (status == .leak) {
+            @panic("there was a leak. call a plumber");
+        }
+    };
+
+    var threaded: std.Io.Threaded = .init(gpa, .{
+        .argv0 = .init(init.args),
+        .environ = init.environ,
+    });
+    defer threaded.deinit();
+    const io = threaded.io();
     // try mainEntry();
     // try testLogger();
-    try mainEntry();
+    return mainEntry(gpa, io, init.args);
 }
-fn mainEntry() !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    const allocator = gpa.allocator();
-    defer {
-        // const status = gpa.deinit();
-        // if(status == .leak) {
-        //     @panic("there was a leak. call a plumber");
-        // }
-    }
-    const scratch = try allocator.alloc(u8, 1024 * 10);
-    defer allocator.free(scratch);
 
-    var args = try std.process.argsWithAllocator(allocator);
-    _ = args.skip();
+fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args) !void {
+    const scratch = try gpa.alloc(u8, 1024 * 10);
+    defer gpa.free(scratch);
+
+    var args_it = try args.iterateAllocator(gpa);
+    defer args_it.deinit();
+    _ = args_it.skip();
 
     var stdout_buffer: [1024]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
     if (true) {
         try stdout.print("Salam\r\n", .{});
@@ -130,7 +142,7 @@ fn mainEntry() !void {
 
     // andrewk I am waiting for deque that you removed and promised back!
     // var directory_queue: std.Deque(std.fs.Dir) = try .initCapacity(allocator, dir_init_capacity);
-    var directory_queue: RingBuffer(std.fs.Dir) = try .initCapacity(allocator, dir_init_capacity);
+    var directory_queue: RingBuffer(std.Io.Dir) = try .initCapacity(gpa, dir_init_capacity);
     defer {
         // if (directory_queue.len != 0) {
         if (!isEmpty(directory_queue)) {
@@ -138,16 +150,16 @@ fn mainEntry() !void {
 
             var it = directory_queue.iterator();
             while (it.next()) |dir| {
-                dir.close();
+                dir.close(io);
             }
         }
-        directory_queue.deinit(allocator);
+        directory_queue.deinit(gpa);
     }
-    const cwd = std.fs.cwd();
+    const cwd = Io.Dir.cwd();
     {
         var i: usize = 0;
-        while (args.next()) |path| : (i += 1) {
-            const top_directory = openDir(cwd, path) catch |err| switch (err) {
+        while (args_it.next()) |path| : (i += 1) {
+            const top_directory = openDir(io, cwd, path) catch |err| switch (err) {
                 error.FileNotFound => {
                     log.warn("Couldn't open the directroy {s}. it doesn't exist", .{path});
                     return;
@@ -155,26 +167,27 @@ fn mainEntry() !void {
                 else => return err,
             };
             if (false) {
-                const dir_name = try dirName(top_directory, scratch);
+                const dir_name = try dirName(io, top_directory, scratch);
                 try log.debug("opened top_directory {s}", .{dir_name});
             }
-            try directory_queue.pushBack(allocator, top_directory);
+            try directory_queue.pushBack(gpa, top_directory);
         } else if (i == 0) {
             // I want to petition for oxford dictionary to add directroy as a valid spelling.
-            const top_directory = try openDir(cwd, ".");
-            try directory_queue.pushBack(allocator, top_directory);
+            const top_directory = try openDir(io, cwd, ".");
+            try directory_queue.pushBack(gpa, top_directory);
         }
     }
     // cwd.close(); // this is illegal according to zig doc. https://ziglang.org/documentation/0.51.1/std/#std.fs.cwd
 
-    var tc = TimeCache{ .update_file = true };
-    const last_date = try tc.getLastTimestamp();
+    // var tc = TimeCache{ .update_file = true };
+    var tc: TimeCache = .{};
+    const last_date = try tc.getLastTimestamp(io);
 
-    var dir_name_arena_context = std.heap.ArenaAllocator.init(allocator);
+    var dir_name_arena_context = std.heap.ArenaAllocator.init(gpa);
     defer dir_name_arena_context.deinit();
     const dir_arena = dir_name_arena_context.allocator();
 
-    var arena_context = std.heap.ArenaAllocator.init(allocator);
+    var arena_context = std.heap.ArenaAllocator.init(gpa);
     defer arena_context.deinit();
     const arena = arena_context.allocator();
 
@@ -183,38 +196,38 @@ fn mainEntry() !void {
     const default_last_commit: []const u8 = "HEAD~";
 
     var gitdir_changes: StringHashMap(FilesInsertionsDeletions) = .empty;
-    defer gitdir_changes.deinit(allocator);
+    defer gitdir_changes.deinit(gpa);
     // TODO(2025-10-27T12:49:37+02:00): remove duplicates.
     // will never be done unless I am really bored.
     while (directory_queue.front()) |directory| {
-        if (directory.access(git_dotfile, .{})) {
-            const dir_name = try dirName(directory.*, scratch);
+        if (directory.access(io, git_dotfile, .{})) {
+            const dir_name = try dirName(io, directory.*, scratch);
             log.info("git-diff {s}", .{dir_name});
 
-            const last_commit = getLastCommit(arena, dir_name, &last_date) catch default_last_commit;
-            const stripped_stdout = try executeGitDiff(arena, dir_name, last_commit);
+            const last_commit = getLastCommit(arena, io, directory.*, &last_date) catch default_last_commit;
+            const stripped_stdout = try executeGitDiff(arena, io, directory.*, last_commit);
             log.info("\t|{s}|", .{stripped_stdout});
 
             const files_insertions_deletions = parseGitDiff(stripped_stdout);
             const persistent_dir_name = try dir_arena.dupe(u8, dir_name);
-            try gitdir_changes.put(allocator, persistent_dir_name, files_insertions_deletions);
+            try gitdir_changes.put(gpa, persistent_dir_name, files_insertions_deletions);
 
             _ = arena_context.reset(.retain_capacity);
         } else |git_err| switch (git_err) {
             error.FileNotFound => {
                 var it = directory.iterate();
-                while (it.next()) |dir| {
+                while (it.next(io)) |dir| {
                     if (dir) |d| {
                         switch (d.kind) {
                             .directory => {
-                                const d_name = try subdirName(directory.*, d.name, scratch);
+                                const d_name = try subdirName(io, directory.*, d.name, scratch);
                                 // Don't want to search hidden directory for .git
                                 if ('.' != d.name[0]) {
-                                    const dir_handle = try openDir(directory.*, d.name);
+                                    const dir_handle = try openDir(io, directory.*, d.name);
                                     if (print_all) {
                                         std.debug.print("got directroy {s} with fd {}.\n", .{ d_name, dir_handle.fd });
                                     }
-                                    try directory_queue.pushBack(allocator, dir_handle);
+                                    try directory_queue.pushBack(gpa, dir_handle);
                                 }
                             },
                             else => {},
@@ -233,7 +246,7 @@ fn mainEntry() !void {
                 log.err("failed to find {s} with error {any}", .{ git_dotfile, e });
             },
         }
-        directory.close();
+        directory.close(io);
         _ = directory_queue.popFront();
     }
 
@@ -256,9 +269,8 @@ fn mainEntry() !void {
     }
 }
 
-fn getLastCommit(allocator: Allocator, dir_name: []const u8, last_date: []const u8) ![]const u8 {
-    const result = try std.process.Child.run(.{
-        .allocator = allocator,
+fn getLastCommit(allocator: Allocator, io: Io, dir: Io.Dir, last_date: []const u8) ![]const u8 {
+    const result = try std.process.run(allocator, io, .{
         .argv = &.{
             "git",
             "log",
@@ -269,7 +281,7 @@ fn getLastCommit(allocator: Allocator, dir_name: []const u8, last_date: []const 
             "--after",
             last_date, //"2023-10-7T06:13",
         },
-        .cwd = dir_name,
+        .cwd = .{ .dir = dir },
     });
     const last_commit = result.stdout[0..skipUntil(result.stdout, '\n')];
     return try allocator.dupe(u8, last_commit);
@@ -294,11 +306,10 @@ pub fn parseGitDiff(git_diff: []const u8) FilesInsertionsDeletions {
     return result;
 }
 
-fn executeGitDiff(allocator: Allocator, dir_name: []const u8, last_commit_hash: []const u8) ![]const u8 {
-    const result = try std.process.Child.run(.{
-        .allocator = allocator,
+fn executeGitDiff(allocator: Allocator, io: Io, dir: Io.Dir, last_commit_hash: []const u8) ![]const u8 {
+    const result = try std.process.run(allocator, io, .{
         .argv = &.{ "git", "diff", "--shortstat", last_commit_hash },
-        .cwd = dir_name,
+        .cwd = .{ .dir = dir },
     });
     const stripped_stdout = std.mem.trimEnd(u8, result.stdout, "\r\n");
     return try allocator.dupe(u8, stripped_stdout);
@@ -308,16 +319,16 @@ fn parseInt(buf: []const u8) std.fmt.ParseIntError!u32 {
     return try std.fmt.parseInt(u32, buf, 10);
 }
 
-fn subdirName(d: std.fs.Dir, subdir: []const u8, scratch: []u8) ![]u8 {
-    return d.realpath(subdir, scratch);
+fn subdirName(io: Io, d: Io.Dir, subdir: []const u8, scratch: []u8) ![]u8 {
+    return scratch[0..try d.realPathFile(io, subdir, scratch)];
 }
 
-fn dirName(d: std.fs.Dir, scratch: []u8) ![]u8 {
-    return d.realpath(".", scratch);
+fn dirName(io: Io, d: Io.Dir, scratch: []u8) ![]u8 {
+    return scratch[0..try d.realPath(io, scratch)];
 }
 
-fn openDir(parent_dir: std.fs.Dir, sub_dir: []const u8) !std.fs.Dir {
-    return try parent_dir.openDir(sub_dir, .{ .iterate = true });
+fn openDir(io: Io, parent_dir: Io.Dir, sub_dir: []const u8) !Io.Dir {
+    return try parent_dir.openDir(io, sub_dir, .{ .iterate = true });
 }
 
 pub fn skipUntil(buf: []const u8, char: u8) usize {
@@ -336,7 +347,7 @@ fn RingBuffer(T: type) type {
         end: usize = 0,
 
         const Self = @This();
-        fn initCapacity(allocator: Allocator, len: usize) !Self {
+        fn initCapacity(allocator: Allocator, len: usize) Allocator.Error!Self {
             const b = try allocator.alloc(T, len);
             return .{
                 .buff = b,
@@ -417,10 +428,10 @@ const Logger = struct {
     file_writer: std.fs.File.Writer,
     buff: [1024]u8 = undefined,
 
-    fn init(parent_dir: std.fs.Dir, filename: []const u8) !Logger {
+    fn init(io: Io, parent_dir: Io.Dir, filename: []const u8) !Logger {
         var logger: Logger = undefined;
-        logger.file = try parent_dir.createFile(filename, .{});
-        logger.file_writer = logger.file.writer(&logger.buff);
+        logger.file = try parent_dir.createFile(io, filename, .{});
+        logger.file_writer = logger.file.writer(io, &logger.buff);
         return logger;
     }
 
