@@ -18,17 +18,18 @@ const log = std.log.scoped(.gitcheck);
 const ctime = @cImport(@cInclude("time.h"));
 
 pub const std_options: std.Options = .{
-    .log_level = .warn,
+    .log_level = .info,
 };
 // I did not cache her I promise, I did not. Oh hi mark!
 const TimeCache = struct {
     time_format: ?[timestamp_format_len:0]u8 = null,
+    cache_filename: []const u8,
     // update_file: bool = true, I don't know I added this in the first place
 
-    const timestamp_format_len = "2023-10-07T06:13".len + 1; // need extra space for '\0'
-    const cache_filename = ".cache_gitcheck";
+    const timestamp_format_len = "2023-10-07T06:13".len; // need extra space for '\0'
+    const cache_filename_basic = ".cache_gitcheck";
 
-    fn getCurrentTimestampISO8601(io: Io, time_format_buf: []u8) [:0]u8 {
+    fn getCurrentTimestampISO8601(io: Io, time_format_buf: [:0]u8) []u8 {
         assert(time_format_buf.len >= timestamp_format_len);
         // const ts: i64 = std.time.timestamp();
         const ts: i64 = Io.Timestamp.now(io, .real).toSeconds();
@@ -42,7 +43,7 @@ const TimeCache = struct {
 
         const bytes_written = ctime.strftime(
             time_format_buf.ptr,
-            timestamp_format_len,
+            timestamp_format_len + 1,
             "%FT%R",
             tm,
         );
@@ -51,9 +52,10 @@ const TimeCache = struct {
             assert(false and "first assert didn't catch the bug"); // use tigerstyle bo!
 
             time_format_buf[0] = 0;
-            return time_format_buf[0..1 :0];
+            return time_format_buf[0..1];
         }
-        const time_format = time_format_buf[0..bytes_written :0];
+        const time_format = time_format_buf[0..bytes_written];
+
         return time_format;
     }
 
@@ -61,27 +63,29 @@ const TimeCache = struct {
         if (self.time_format) |tf| {
             return tf;
         }
-        const cwd = Io.Dir.cwd();
-        // defer cwd.close();
 
-        log.debug("cache file  |{s}|", .{cache_filename});
-        if (cwd.openFile(io, cache_filename, .{ .mode = .read_write })) |cache_file| {
+        log.info("cache file  |{s}|", .{self.cache_filename});
+        if (Io.Dir.openFileAbsolute(io, self.cache_filename, .{ .mode = .read_write })) |cache_file| {
             var freader = cache_file.reader(io, &.{});
             const reader = &freader.interface;
             self.time_format = undefined;
             try reader.readSliceAll(&self.time_format.?);
+            log.info("past time format: {s}", .{self.time_format.?});
             // NOTE(2025-10-26T23:21:12+02:00): validate?
-            var new_timestamp_buf: [timestamp_format_len]u8 = undefined;
+            var new_timestamp_buf: [timestamp_format_len:0]u8 = undefined;
             const new_timestamp = getCurrentTimestampISO8601(io, &new_timestamp_buf);
 
             var fwriter = cache_file.writer(io, &.{});
             try fwriter.seekTo(0);
 
             const writer = &fwriter.interface;
-            try writer.writeAll(new_timestamp);
+            const ts_buff = new_timestamp[0..timestamp_format_len];
+            try writer.writeAll(ts_buff);
             try writer.flush();
+
+            log.debug("current time format: {s}", .{ts_buff});
             // don't forget to flush.                       and handle zero byte
-            // try cache_file.setEndPos(new_timestamp.len + 1);
+            try cache_file.setLength(io, timestamp_format_len);
             cache_file.close(io);
 
             return self.time_format.?;
@@ -90,12 +94,13 @@ const TimeCache = struct {
                 self.time_format = undefined;
                 _ = getCurrentTimestampISO8601(io, &self.time_format.?);
 
-                const cache_file = try cwd.createFile(io, cache_filename, .{});
+                const cache_file = try Io.Dir.createFileAbsolute(io, self.cache_filename, .{});
                 var fwriter = cache_file.writer(io, &.{});
                 const writer = &fwriter.interface;
-                try writer.writeAll(&self.time_format.?);
+                try writer.writeAll(self.time_format.?[0..timestamp_format_len]);
                 try writer.flush();
 
+                try cache_file.setLength(io, timestamp_format_len);
                 cache_file.close(io);
 
                 return self.time_format.?;
@@ -123,10 +128,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const io = threaded.io();
     // try mainEntry();
     // try testLogger();
-    return mainEntry(gpa, io, init.args);
+    return mainEntry(gpa, io, init.args, init.environ);
 }
 
-fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args) !void {
+fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args, envs: std.process.Environ) !void {
     const scratch = try gpa.alloc(u8, 1024 * 10);
     defer gpa.free(scratch);
 
@@ -181,10 +186,16 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args) !void {
             try directory_queue.pushBack(gpa, top_directory);
         }
     }
-    // cwd.close(); // this is illegal according to zig doc. https://ziglang.org/documentation/0.51.1/std/#std.fs.cwd
-
+    const base_cache_dir = envs.getAlloc(gpa, "HOME") catch |err| switch (err) {
+        error.EnvironmentVariableMissing => try cwd.realPathFileAlloc(io, ".", gpa),
+        else => return err,
+    };
     // var tc = TimeCache{ .update_file = true };
-    var tc: TimeCache = .{};
+    const cache_filename = try std.fs.path.join(gpa, &[_][]const u8{ base_cache_dir, TimeCache.cache_filename_basic });
+    defer gpa.free(cache_filename);
+    gpa.free(base_cache_dir);
+
+    var tc: TimeCache = .{ .cache_filename = cache_filename };
     const last_date = try tc.getLastTimestamp(io);
 
     var dir_name_arena_context = std.heap.ArenaAllocator.init(gpa);
@@ -206,11 +217,11 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args) !void {
     while (directory_queue.front()) |directory| {
         if (directory.access(io, git_dotfile, .{})) {
             const dir_name = try dirName(io, directory.*, scratch);
-            log.info("git-diff {s}", .{dir_name});
+            log.debug("git-diff {s}", .{dir_name});
 
             const last_commit = getLastCommit(arena, io, directory.*, &last_date) catch default_last_commit;
             const stripped_stdout = try executeGitDiff(arena, io, directory.*, last_commit);
-            log.info("\t|{s}|", .{stripped_stdout});
+            log.debug("\t|{s}|", .{stripped_stdout});
 
             const files_insertions_deletions = parseGitDiff(stripped_stdout);
             const persistent_dir_name = try dir_arena.dupe(u8, dir_name);
