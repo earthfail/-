@@ -24,7 +24,7 @@ pub const std_options: std.Options = .{
 const TimeCache = struct {
     time_format: ?[timestamp_format_len:0]u8 = null,
     cache_filename: []const u8,
-    // update_file: bool = true, I don't know I added this in the first place
+    update_file: bool = false,
 
     const timestamp_format_len = "2023-10-07T06:13".len; // need extra space for '\0'
     const cache_filename_basic = ".cache_gitcheck";
@@ -71,21 +71,23 @@ const TimeCache = struct {
             self.time_format = undefined;
             try reader.readSliceAll(&self.time_format.?);
             log.info("past time format: {s}", .{self.time_format.?});
-            // NOTE(2025-10-26T23:21:12+02:00): validate?
-            var new_timestamp_buf: [timestamp_format_len:0]u8 = undefined;
-            const new_timestamp = getCurrentTimestampISO8601(io, &new_timestamp_buf);
+            if (self.update_file) {
+                // NOTE(2025-10-26T23:21:12+02:00): validate?
+                var new_timestamp_buf: [timestamp_format_len:0]u8 = undefined;
+                const new_timestamp = getCurrentTimestampISO8601(io, &new_timestamp_buf);
 
-            var fwriter = cache_file.writer(io, &.{});
-            try fwriter.seekTo(0);
+                var fwriter = cache_file.writer(io, &.{});
+                try fwriter.seekTo(0);
 
-            const writer = &fwriter.interface;
-            const ts_buff = new_timestamp[0..timestamp_format_len];
-            try writer.writeAll(ts_buff);
-            try writer.flush();
+                const writer = &fwriter.interface;
+                const ts_buff = new_timestamp[0..timestamp_format_len];
+                try writer.writeAll(ts_buff);
+                try writer.flush();
 
-            log.debug("current time format: {s}", .{ts_buff});
-            // don't forget to flush.                       and handle zero byte
-            try cache_file.setLength(io, timestamp_format_len);
+                log.debug("current time format: {s}", .{ts_buff});
+                // don't forget to flush.                       and handle zero byte
+                try cache_file.setLength(io, timestamp_format_len);
+            }
             cache_file.close(io);
 
             return self.time_format.?;
@@ -195,7 +197,10 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args, envs: std.process.E
     defer gpa.free(cache_filename);
     gpa.free(base_cache_dir);
 
-    var tc: TimeCache = .{ .cache_filename = cache_filename };
+    const update_file = envs.containsUnemptyConstant("UPDATE_GITCHECK");
+    log.info("UPDATE_GITCHECK environoment variable {s}", .{if (update_file) "exists" else "does not exists"});
+    
+    var tc: TimeCache = .{ .cache_filename = cache_filename, .update_file = update_file };
     const last_date = try tc.getLastTimestamp(io);
 
     var dir_name_arena_context = std.heap.ArenaAllocator.init(gpa);
