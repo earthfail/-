@@ -199,7 +199,7 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args, envs: std.process.E
 
     const update_file = envs.containsUnemptyConstant("UPDATE_GITCHECK");
     log.info("UPDATE_GITCHECK environoment variable {s}", .{if (update_file) "exists" else "does not exists"});
-    
+
     var tc: TimeCache = .{ .cache_filename = cache_filename, .update_file = update_file };
     const last_date = try tc.getLastTimestamp(io);
 
@@ -222,9 +222,13 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args, envs: std.process.E
     while (directory_queue.front()) |directory| {
         if (directory.access(io, git_dotfile, .{})) {
             const dir_name = try dirName(io, directory.*, scratch);
-            log.debug("git-diff {s}", .{dir_name});
+            log.debug("git-diff: {s}", .{dir_name});
 
-            const last_commit = getLastCommit(arena, io, directory.*, &last_date) catch default_last_commit;
+            const last_commit = getLastCommit(arena, io, directory.*, &last_date) catch |err| blk: {
+                log.warn("got err while finding last commit dir: {s}, err: {}", .{ dir_name, err });
+                break :blk default_last_commit;
+            };
+            log.debug("last commit: {s}", .{last_commit});
             const stripped_stdout = try executeGitDiff(arena, io, directory.*, last_commit);
             log.debug("\t|{s}|", .{stripped_stdout});
 
@@ -293,20 +297,41 @@ fn mainEntry(gpa: Allocator, io: Io, args: std.process.Args, envs: std.process.E
 }
 
 fn getLastCommit(allocator: Allocator, io: Io, dir: Io.Dir, last_date: []const u8) ![]const u8 {
-    const result = try std.process.run(allocator, io, .{
-        .argv = &.{
-            "git",
-            "log",
-            "--reverse",
-            "--no-decorate",
-            "--date-order",
-            "--pretty=format:%H",
-            "--after",
-            last_date, //"2023-10-7T06:13",
-        },
+    // this uses the first commit after `last_date`
+    const after_date = &.{
+        "git",
+        "log",
+        "--reverse",
+        "--no-decorate",
+        "--date-order",
+        "--pretty=format:%H",
+        "--after",
+        last_date, //"2023-10-7T06:13",
+    };
+    // this uses the first commit before `last_date`
+    const before_date = &.{
+        "git",
+        "log",
+        "--no-decorate",
+        "--date-order",
+        "--pretty=format:%H",
+        "--before",
+        last_date, //"2023-10-7T06:13",
+    };
+    var result = try std.process.run(allocator, io, .{
+        .argv = before_date,
         .cwd = .{ .dir = dir },
     });
-    const last_commit = result.stdout[0..skipUntil(result.stdout, '\n')];
+    var last_commit = result.stdout[0..skipUntil(result.stdout, '\n')];
+    if (last_commit.len == 0) {
+        // NOTE(2026-05-20T14:19:04+03:00): This means that there are no commits before last date (new repo)
+        //                                  try with commit after
+        result = try std.process.run(allocator, io, .{
+            .argv = after_date,
+            .cwd = .{ .dir = dir },
+        });
+        last_commit = result.stdout[0..skipUntil(result.stdout, '\n')];
+    }
     return try allocator.dupe(u8, last_commit);
 }
 
