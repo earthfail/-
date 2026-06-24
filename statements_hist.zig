@@ -11,10 +11,12 @@ const fs = std.fs;
 const Io = std.Io;
 const log = std.log.scoped(.stats);
 
+const post_cleanup: bool = true;
+
 pub fn main(init: std.process.Init.Minimal) !void {
     var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
     const gpa = debug_allocator.allocator();
-    defer if (false) {
+    defer if (true) {
         const status = debug_allocator.deinit();
         if (status == .leak) {
             @panic("there was a leak. call Peach (gender equality ama right?)");
@@ -34,16 +36,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
 // use zig 0.16 (master branch because now its in development)
 // taken from <https://codeberg.org/andrewrk/async-io-examples>
 fn juicyMain(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
-    // var arena_allocator = std.heap.ArenaAllocator.init(gpa);
-    // defer arena_allocator.deinit();
-    // const arena = arena_allocator.allocator();
+    var arena_allocator = std.heap.ArenaAllocator.init(gpa);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
 
     var stdout_buffer: [1024]u8 = undefined;
     var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
-    var args_slice = try args.toSlice(gpa);
-    defer gpa.free(args_slice);
+    var args_slice = try args.toSlice(arena);
+    defer if (post_cleanup) arena.free(args_slice);
     const command_name = args_slice[0];
     const arguments = args_slice[1..];
     try stdout.print("Salam\n", .{});
@@ -67,7 +69,7 @@ fn juicyMain(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     var max_depth: usize = 0;
     const files = try gpa.alloc(Io.File, arguments.len);
     var file_count: usize = 0;
-    defer if (false) {
+    defer if (post_cleanup) {
         for (files[0..file_count]) |f| {
             f.close(io);
         }
@@ -96,16 +98,16 @@ fn juicyMain(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     var stats: Statistics = .{
         .block_per_semicolon = .init(gpa),
         // .block_per_total_semicolon = .init(gpa),
-        .semicolon_per_depth = try .initCapacity(gpa, max_depth),
-        .block_per_depth = try .initCapacity(gpa, max_depth),
+        .semicolon_per_depth = try .initCapacity(gpa, max_depth + 1),
+        .block_per_depth = try .initCapacity(gpa, max_depth + 1),
     };
     defer stats.deinit(gpa);
 
-    stats.semicolon_per_depth.appendNTimesAssumeCapacity(0, max_depth);
-    stats.block_per_depth.appendNTimesAssumeCapacity(0, max_depth);
+    stats.semicolon_per_depth.appendNTimesAssumeCapacity(0, max_depth + 1);
+    stats.block_per_depth.appendNTimesAssumeCapacity(0, max_depth + 1);
 
-    var stack: ArrayList(u32) = try .initCapacity(gpa, max_depth);
-    stack.appendNTimesAssumeCapacity(0, max_depth);
+    var stack: ArrayList(u32) = try .initCapacity(gpa, max_depth + 1);
+    stack.appendNTimesAssumeCapacity(0, max_depth + 1);
     defer stack.deinit(gpa);
 
     for (files[0..file_count]) |file| {
