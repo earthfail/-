@@ -76,6 +76,8 @@ fn app(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
         const v = parseInt(u32, args_slice[3], 10) catch 20; // just for the fun of it
         break :p v;
     };
+    log.info("padding {}", .{padding});
+
     var arena_allocator = std.heap.ArenaAllocator.init(gpa);
     defer arena_allocator.deinit();
     const arena = arena_allocator.allocator();
@@ -355,7 +357,7 @@ pub fn searchMatches(stdout: *Io.Writer, t: Trie, heystack: []const u8, padding:
                     const word_start = i - word.len;
                     const ab = computeEdges(heystack, word_start, word.len, padding);
 
-                    try stdout.print("{s}\n", .{heystack[ab[0]..ab[1]]});
+                    try stdout.print("{s} | ({})\n", .{ heystack[ab[0]..ab[1]], word_start });
                     for (ab[0]..ab[1]) |j| {
                         const sym: u8 = if (word_start <= j and j < word_start + word.len) '^' else ' ';
                         try stdout.print("{c}", .{sym});
@@ -368,6 +370,7 @@ pub fn searchMatches(stdout: *Io.Writer, t: Trie, heystack: []const u8, padding:
                 if (new_x == x) break;
                 x = new_x;
             }
+            assert(__guard.i > 0);
         }
 
         var child = n.searchChild(&t, c);
@@ -380,6 +383,7 @@ pub fn searchMatches(stdout: *Io.Writer, t: Trie, heystack: []const u8, padding:
                 break;
             }
         }
+        assert(__guard.i > 0);
         n = child;
     }
     if (count == 0) {
