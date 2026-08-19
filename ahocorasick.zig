@@ -28,7 +28,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 }
 
 const StateMachine = struct {
-    print_dot_file: bool = true,
+    print_dot_file: bool = false,
     print_word_list: bool = true,
     print_nodes: bool = false,
     word_max_length: usize = 1000,
@@ -61,8 +61,21 @@ fn app(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     const scratch = scratch_allocator.allocator();
 
     const args_slice = try args.toSlice(scratch);
+    log.info(
+        \\the program takes <word_list_path> <input_path> [padding]
+        \\and searches for the words in the input. If the program found any word it will print it with context from the input
+        \\the size of the padding.
+        \\
+        \\word_list is a file of words to search for with each word on one line
+        \\input is a text file to search for the words in
+        \\padding is a u32, the number of characters to print before and after the word. Will stop before newlines and tabs
+        \\
+    , .{});
     if (args_slice.len < 3) return error.FewCLIArguments;
-
+    const padding: u32 = if (args_slice.len <= 3) 10 else p: {
+        const v = parseInt(u32, args_slice[3], 10) catch 20; // just for the fun of it
+        break :p v;
+    };
     var arena_allocator = std.heap.ArenaAllocator.init(gpa);
     defer arena_allocator.deinit();
     const arena = arena_allocator.allocator();
@@ -105,7 +118,7 @@ fn app(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     }
     if (state.print_word_list) {
         for (word_list.items, 0..) |word, i| {
-            std.debug.print("{}: |{s}|, {}\n", .{ i, word, word.len });
+            try stdout.print("{}: |{s}|, {}\n", .{ i, word, word.len });
         }
     }
 
@@ -122,8 +135,9 @@ fn app(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     if (state.print_nodes) {
         var it = t.words.iterator();
         while (it.next()) |kv| {
-            std.debug.print("{} -> |{s}|\n", .{ @intFromEnum(kv.key_ptr.*), kv.value_ptr.* });
+            try stdout.print("{} -> |{s}|\n", .{ @intFromEnum(kv.key_ptr.*), kv.value_ptr.* });
         }
+        try stdout.flush();
     }
 
     if (state.print_dot_file) {
@@ -134,7 +148,7 @@ fn app(gpa: Allocator, io: std.Io, args: std.process.Args) !void {
     // try printSuggestions(gpa, &t, "");
 
     // std.debug.print("heystack: |{s}|\n", .{heystack});
-    searchMatches(t, heystack);
+    try searchMatches(stdout, t, heystack, padding);
 }
 
 pub const Trie = struct {
@@ -309,18 +323,26 @@ pub const Trie = struct {
     }
 };
 
-fn printArround(text: []const u8, word_start: usize, window: usize) void {
-    const padding = 10;
-    const a = @max(0, @as(isize, @intCast(word_start)) - padding);
-    const b = @min(text.len, word_start + window + padding);
-    std.debug.print("{s}\n", .{text[a..b]});
-    for (a..b) |j| {
-        const c: u8 = if (word_start <= j and j < word_start + window) '^' else ' ';
-        std.debug.print("{c}", .{c});
+fn computeEdges(text: []const u8, word_start: usize, window: usize, padding: usize) [2]usize {
+    // Could and maybe should change this to a function that only computes a and b
+    var a: usize = @max(0, @as(isize, @intCast(word_start)) - @as(isize, @intCast(padding)));
+    for (1..word_start - a + 1) |j| {
+        const c = text[word_start - j];
+        if (c == '\n' or c == '\t') {
+            a = word_start - j + 1;
+            break;
+        }
     }
-    std.debug.print("\n", .{});
+    var b: usize = @min(text.len, word_start + window + padding);
+    for (word_start + window..b + 1) |j| {
+        if (text[j] == '\n' or text[j] == '\t') {
+            b = j;
+            break;
+        }
+    }
+    return [2]usize{ a, b };
 }
-pub fn searchMatches(t: Trie, heystack: []const u8) void {
+pub fn searchMatches(stdout: *Io.Writer, t: Trie, heystack: []const u8, padding: usize) !void {
     var count: u32 = 0;
     var n: Trie.Node = .root;
     for (heystack, 0..) |c, i| {
@@ -330,7 +352,15 @@ pub fn searchMatches(t: Trie, heystack: []const u8) void {
             while (true and __guard.i > 0) : (__guard.i -= 1) {
                 if (t.words.get(x)) |word| {
                     count += 1;
-                    printArround(heystack, i - word.len, word.len);
+                    const word_start = i - word.len;
+                    const ab = computeEdges(heystack, word_start, word.len, padding);
+
+                    try stdout.print("{s}\n", .{heystack[ab[0]..ab[1]]});
+                    for (ab[0]..ab[1]) |j| {
+                        const sym: u8 = if (word_start <= j and j < word_start + word.len) '^' else ' ';
+                        try stdout.print("{c}", .{sym});
+                    }
+                    try stdout.print("\n", .{});
                     // std.debug.print("index: {}, word: |{s}|\n", .{ i - word.len, word });
 
                 }
@@ -353,10 +383,11 @@ pub fn searchMatches(t: Trie, heystack: []const u8) void {
         n = child;
     }
     if (count == 0) {
-        std.debug.print("NO MATCHES\n", .{});
+        try stdout.print("NO MATCHES\n", .{});
     } else {
-        std.debug.print("FOUND {}\n", .{count});
+        try stdout.print("FOUND {}\n", .{count});
     }
+    try stdout.flush();
 }
 
 pub fn printGraph(gpa: Allocator, w: *Io.Writer, t: *Trie) !void {
@@ -458,24 +489,4 @@ const HashMapUnmanaged = std.AutoHashMapUnmanaged;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const log = std.log.scoped(.aho_trivial);
-
-fn insertstringsstatic(t: *Trie) !void {
-    try t.insertString("and");
-    try t.insertString("ant");
-    try t.insertString("amazing");
-    try t.insertString("am");
-    try t.insertString("amdal");
-    try t.insertString("amd");
-    try t.insertString("ama");
-    try t.insertString("whats");
-
-    {
-        try t.insertString("a");
-        try t.insertString("ab");
-        try t.insertString("bca");
-        try t.insertString("bab");
-        try t.insertString("bc");
-        try t.insertString("c");
-        try t.insertString("caa");
-    }
-}
+const parseInt = std.fmt.parseInt;
