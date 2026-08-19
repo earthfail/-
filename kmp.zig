@@ -8,7 +8,7 @@ const Io = std.Io;
 const mem = std.mem;
 const ErrorMemory = mem.Allocator.Error;
 const log = std.log.scoped(.kmp);
-
+// https://github.com/ComputerBread/algorithms/blob/b9ce55f4ab86e7798ecfee269c284c6cda16f9c3/KMP-string-matching/kmp.js
 const ArrayList = std.ArrayList;
 // const AutoHashMap = std.AutoHashMap;
 // const HashMap = std.HashMap;
@@ -16,7 +16,7 @@ const ArrayList = std.ArrayList;
 /// (strict) prefix of input[0..i+1] which is also a (strict) suffix of input[0..i+1] (strict means is not everything)
 fn longestSuffixPrefix(allocator: mem.Allocator, input: []const u8) ErrorMemory![]const usize {
     var sufprefix: []usize = try allocator.alloc(usize, input.len);
-    var len: usize = 0;
+    var len: usize = 0; // length of prefix that matches a suffix of input[1..i] (excluding i)
     var i: usize = 1;
     sufprefix[0] = 0;
     while (i < input.len) {
