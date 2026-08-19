@@ -9,6 +9,50 @@ const Graph = std.AutoArrayHashMap(u8, ArrayList(u8));
 
 // const ala = @import("address_logging_allocator.zig");
 
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const g_allocator = gpa.allocator();
+    defer {
+        _ = gpa.detectLeaks();
+        const deinit_status = gpa.deinit();
+        if (deinit_status == .leak) expect(false) catch {
+            @panic("gpa leaked");
+        };
+    }
+    // var logging = std.heap.loggingAllocator(g_allocator);
+    // const l_allocator = logging.allocator();
+    // var address_logging = ala.addressLoggingAllocator(g_allocator);
+    // const a_allocator = address_logging.allocator();
+    const allocator = a_allocator;
+    var list = [_][2]u8{ .{ 1, 2 }, .{ 2, 3 }, .{ 3, 4 }, .{ 3, 2 } };
+    const adj: [][2]u8 = &list;
+    for (adj) |uv| {
+        std.debug.print("{}->{}\n", .{ uv[0], uv[1] });
+    }
+    var graph = try adjacencyList2Graph(adj, allocator);
+    defer deinitGraphLists(&graph);
+    // var reverse_graph = try reverse(graph, l_allocator);
+    // defer deinitGraphLists(&reverse_graph);
+
+    // _ = graph;
+    std.debug.print("----------------\n", .{});
+    printGraph(graph);
+    std.debug.print("----------------\n", .{});
+    const components = try strongConnectedComponents(graph, allocator);
+    for (components.items, 1..) |component, i| {
+        std.debug.print("component {}:", .{i});
+        for (component.items) |v| {
+            std.debug.print("{} ", .{v});
+        }
+        std.debug.print("\n", .{});
+    }
+    for (components.items) |comp| {
+        comp.deinit();
+    }
+    components.deinit();
+    // printGraph(reverse_graph);
+}
+
 pub fn reverse(graph: Graph, allocator: Allocator) !Graph {
     var inward_graph = Graph.init(allocator);
     errdefer deinitGraphLists(&inward_graph);
@@ -16,8 +60,8 @@ pub fn reverse(graph: Graph, allocator: Allocator) !Graph {
     var it = graph.iterator();
     while (it.next()) |entry| {
         const n = entry.key_ptr.*;
-        if(!inward_graph.contains(n)) {
-            try inward_graph.put(n,ArrayList(u8).init(allocator));
+        if (!inward_graph.contains(n)) {
+            try inward_graph.put(n, ArrayList(u8).init(allocator));
         }
         const outward_vertices = entry.value_ptr.items;
         for (outward_vertices) |v| {
@@ -69,7 +113,7 @@ pub fn strongConnectedComponents(graph: Graph, allocator: Allocator) !ArrayList(
         }
     }
     var reverse_graph = try reverse(graph, allocator);
-    
+
     defer deinitGraphLists(&reverse_graph);
     var components = ArrayList(ArrayList(u8)).init(allocator);
     {
@@ -89,49 +133,7 @@ pub fn strongConnectedComponents(graph: Graph, allocator: Allocator) !ArrayList(
     }
     return components;
 }
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const g_allocator = gpa.allocator();
-    defer {
-        _ = gpa.detectLeaks();
-        const deinit_status = gpa.deinit();
-        if (deinit_status == .leak) expect(false) catch {
-            @panic("gpa leaked");
-        };
-    }
-    // var logging = std.heap.loggingAllocator(g_allocator);
-    // const l_allocator = logging.allocator();
-    // var address_logging = ala.addressLoggingAllocator(g_allocator);
-    // const a_allocator = address_logging.allocator();
-    const allocator = a_allocator;
-    var list = [_][2]u8{ .{ 1, 2 }, .{ 2, 3 }, .{ 3, 4 }, .{ 3, 2 } };
-    const adj: [][2]u8 = &list;
-    for (adj) |uv| {
-        std.debug.print("{}->{}\n", .{ uv[0], uv[1] });
-    }
-    var graph = try adjacencyList2Graph(adj, allocator);
-    defer deinitGraphLists(&graph);
-    // var reverse_graph = try reverse(graph, l_allocator);
-    // defer deinitGraphLists(&reverse_graph);
 
-    // _ = graph;
-    std.debug.print("----------------\n", .{});
-    printGraph(graph);
-    std.debug.print("----------------\n", .{});
-    const components = try strongConnectedComponents(graph, allocator);
-    for (components.items, 1..) |component, i| {
-        std.debug.print("component {}:", .{i});
-        for (component.items) |v| {
-            std.debug.print("{} ", .{v});
-        }
-        std.debug.print("\n", .{});
-    }
-    for (components.items) |comp| {
-        comp.deinit();
-    }
-    components.deinit();
-    // printGraph(reverse_graph);
-}
 pub fn printGraph(graph: Graph) void {
     var it = graph.iterator();
     while (it.next()) |entry| {
